@@ -31,11 +31,17 @@ class DefaultTextsUpdateTest extends ExistingSiteBase {
   protected const CHANGED = ['key' => 'appointment_button_label', 'context' => 'bundle_people'];
 
   /**
-   * The missing text's stored translations by langcode, restored after.
-   *
-   * @var array<string, string>|null
+   * The context the real "missing" text carries while the test hides it.
    */
-  protected ?array $missingTranslations = NULL;
+  protected const HIDDEN_CONTEXT = 'icms_test_hidden_bundle_people';
+
+  /**
+   * The id of the real text the test moved out of the way, restored after.
+   *
+   * The text is never deleted: it only gets another context for the duration
+   * of the test, so a run that dies leaves it (and its translations) intact.
+   */
+  protected int|string|null $hiddenId = NULL;
 
   /**
    * The changed text's stored value, restored after the test.
@@ -61,18 +67,11 @@ class DefaultTextsUpdateTest extends ExistingSiteBase {
     if ($this->changedValue !== NULL) {
       $this->loadText(self::CHANGED)?->setTranslationText($this->changedValue)->save();
     }
-    if ($this->missingTranslations !== NULL) {
+    if ($this->hiddenId !== NULL) {
+      // Drop the text the update created, then give the real one its context
+      // back.
       $this->loadText(self::MISSING)?->delete();
-      $text = \Drupal::entityTypeManager()->getStorage('texts')->create([
-        'key' => self::MISSING['key'],
-        'context' => self::MISSING['context'],
-        'langcode' => array_key_first($this->missingTranslations),
-        'translation' => reset($this->missingTranslations),
-      ]);
-      foreach (array_slice($this->missingTranslations, 1, NULL, TRUE) as $langcode => $value) {
-        $text->addTranslation($langcode, ['translation' => $value]);
-      }
-      $text->save();
+      \Drupal::entityTypeManager()->getStorage('texts')->loadUnchanged($this->hiddenId)?->set('context', self::MISSING['context'])->save();
     }
     parent::tearDown();
   }
@@ -86,18 +85,17 @@ class DefaultTextsUpdateTest extends ExistingSiteBase {
     $this->changedValue = $changed->getTranslationText();
     $changed->setTranslationText('Changed by an editor')->save();
 
+    // Hide the real text from the update by giving it another context.
     $missing = $this->loadText(self::MISSING);
-    if ($missing) {
-      $this->missingTranslations = [];
-      foreach ($missing->getTranslationLanguages() as $langcode => $language) {
-        $this->missingTranslations[$langcode] = $missing->getTranslation($langcode)->getTranslationText();
-      }
-      $missing->delete();
-    }
+    $this->assertNotNull($missing, 'The listed_only_notice text exists before the update.');
+    $this->hiddenId = $missing->id();
+    $missing->set('context', self::HIDDEN_CONTEXT)->save();
+    $this->assertNull($this->loadText(self::MISSING), 'The text is hidden from the update.');
 
     icms_bundle_people_logic_update_11004();
 
-    $this->assertSame('Changed by an editor', $this->loadText(self::CHANGED)?->getTranslationText());
+    $this->assertSame('Changed by an editor', $this->loadText(self::CHANGED)?->getTranslationText(), 'The update keeps what an editor changed.');
+    $this->assertNotNull($this->loadText(self::MISSING), 'The update creates the missing text.');
 
     // The frontend requests the text with its English fallback.
     $default = Yaml::parseFile(dirname(__DIR__, 3) . '/texts/texts.yml')[self::MISSING['key']]['default'];
